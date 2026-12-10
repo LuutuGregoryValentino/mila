@@ -2,7 +2,8 @@ notes.txt
 
 venv/
 
-docs/
+docs/.~lock*
+docs/.$sys*
 .env
 .env.*
 !.env.example
