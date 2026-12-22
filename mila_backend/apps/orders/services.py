@@ -1,28 +1,29 @@
 """Business rules for the Orders app. No database code here."""
 
 # Status names
-PENDING = "pending"
-PAID = "paid"
-PROCESSING = "processing"
-SHIPPED = "shipped"
-DELIVERED = "delivered"
-CANCELLED = "cancelled"
-REFUNDED = "refunded"
+PENDING = "pending"        # created, awaiting payment
+PAID = "paid"              # payment confirmed
+PROCESSING = "processing"  # being prepared
+SHIPPED = "shipped"        # dispatched
+DELIVERED = "delivered"    # completed (final)
+CANCELLED = "cancelled"    # cancelled before payment (final)
+REFUNDED = "refunded"      # paid, then cancelled; money returned (final)
 
 # Roles
 CUSTOMER = "customer"
 ADMIN = "admin"
 SYSTEM = "system"
 
-# (from_status, to_status) -> roles allowed to make that change
+# (from_status, to_status) -> roles allowed to make that change.
+# Anything not listed here is rejected.
 ALLOWED_TRANSITIONS = {
     (PENDING, PAID): {SYSTEM},
-    (PENDING, CANCELLED): {CUSTOMER, ADMIN},
+    (PENDING, CANCELLED): {CUSTOMER, ADMIN},   # unpaid: no refund involved
     (PAID, PROCESSING): {ADMIN},
-    (PAID, CANCELLED): {ADMIN},
+    (PAID, REFUNDED): {ADMIN},                 # cancelling a paid order = refund
     (PROCESSING, SHIPPED): {ADMIN},
+    (PROCESSING, REFUNDED): {ADMIN},
     (SHIPPED, DELIVERED): {ADMIN},
-    (CANCELLED, REFUNDED): {ADMIN},
 }
 
 

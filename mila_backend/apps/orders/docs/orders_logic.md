@@ -44,7 +44,7 @@ Any other transition is rejected with HTTP 400.
 - Customer: create, list own, view own, cancel own pending order.
 - Admin: view all, change status, cancel.
 
-## Endpoints
+## Endpoints ( not implemented yet )
 | Method | URL                          | Auth        | Purpose            |
 |--------|------------------------------|-------------|--------------------|
 | POST   | /api/orders/                 | customer    | Create order       |
