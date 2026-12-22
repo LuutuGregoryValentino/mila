@@ -10,6 +10,11 @@ services:
       DEBUG: ${DEBUG:-true}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3001,http://127.0.0.1:3001,http://localhost:3000,http://127.0.0.1:3000}
+      PESAPAL_ENVIRONMENT: ${PESAPAL_ENVIRONMENT:-sandbox}
+      PESAPAL_CONSUMER_KEY: ${PESAPAL_CONSUMER_KEY:-}
+      PESAPAL_CONSUMER_SECRET: ${PESAPAL_CONSUMER_SECRET:-}
+      PESAPAL_IPN_URL: ${PESAPAL_IPN_URL:-}
+      PESAPAL_IPN_ID: ${PESAPAL_IPN_ID:-}
     ports:
       - "8000:8000"
     volumes:

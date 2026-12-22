@@ -104,6 +104,13 @@ else:
 
 CORS_ALLOWED_ORIGINS = [origin.strip() for origin in os.environ.get('CORS_ALLOWED_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000').split(',') if origin.strip()]
 
+# Pesapal API 3.0 configuration. Credentials are required only when making calls.
+PESAPAL_ENVIRONMENT = os.environ.get('PESAPAL_ENVIRONMENT', 'sandbox').strip().lower()
+PESAPAL_CONSUMER_KEY = os.environ.get('PESAPAL_CONSUMER_KEY', '').strip()
+PESAPAL_CONSUMER_SECRET = os.environ.get('PESAPAL_CONSUMER_SECRET', '').strip()
+PESAPAL_IPN_URL = os.environ.get('PESAPAL_IPN_URL', '').strip()
+PESAPAL_IPN_ID = os.environ.get('PESAPAL_IPN_ID', '').strip()
+
 
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
