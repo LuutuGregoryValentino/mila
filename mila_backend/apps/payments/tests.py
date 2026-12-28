@@ -24,6 +24,79 @@ class PesapalClientTests(SimpleTestCase):
             'billing_address': {'email_address': 'buyer@example.test', 'first_name': 'Test'},
         }
 
+    @patch('apps.payments.services.pesapal.requests.get')
+    def test_transaction_status_request_and_all_documented_outcomes(self, get):
+        client = PesapalClient()
+        response_data = {
+            'status': '200', 'error': None, 'order_tracking_id': 'tracking-123',
+            'merchant_reference': 'MILA-1', 'payment_status_description': 'Pending',
+            'confirmation_code': None, 'amount': 100, 'currency': 'UGX',
+            'payment_method': None, 'description': None, 'status_code': 0,
+        }
+        with patch.object(client, 'get_valid_token', return_value='token-marker') as get_token:
+            for status_code in (0, 1, 2, 3):
+                response_data['status_code'] = status_code
+                get.return_value = self.response(response_data.copy())
+                result = client.get_transaction_status('tracking-123')
+                self.assertEqual(result['status_code'], status_code)
+                self.assertEqual(result['order_tracking_id'], 'tracking-123')
+            self.assertEqual(get_token.call_count, 4)
+            get_token.assert_called_with()
+        self.assertEqual(get.call_count, 4)
+        get.assert_called_with(
+            'https://cybqa.pesapal.com/pesapalv3/api/Transactions/GetTransactionStatus',
+            params={'orderTrackingId': 'tracking-123'},
+            headers={'Authorization': 'Bearer token-marker', 'Accept': 'application/json'},
+            timeout=(5, 20),
+        )
+
+    @patch('apps.payments.services.pesapal.requests.get')
+    def test_transaction_status_rejects_invalid_tracking_input_without_request(self, get):
+        client = PesapalClient()
+        with patch.object(client, 'get_valid_token') as get_token:
+            for value in ('', '   ', None, 123):
+                with self.subTest(value=value), self.assertRaises(PesapalError):
+                    client.get_transaction_status(value)
+            get_token.assert_not_called()
+        get.assert_not_called()
+
+    @patch('apps.payments.services.pesapal.requests.get')
+    def test_transaction_status_rejects_malformed_or_invalid_responses(self, get):
+        client = PesapalClient()
+        invalid_responses = (
+            [],
+            {'status': '200', 'error': None, 'status_code': 1},
+            {'status': '200', 'error': None, 'order_tracking_id': 'different-id', 'status_code': 1},
+            {'status': '200', 'error': None, 'order_tracking_id': 'tracking-123'},
+            {'status': '200', 'error': None, 'order_tracking_id': 'tracking-123', 'status_code': '1'},
+            {'status': '200', 'error': None, 'order_tracking_id': 'tracking-123', 'status_code': 4},
+            {'status': '500', 'error': {'message': 'invalid tracking id'}, 'status_code': 0},
+        )
+        with patch.object(client, 'get_valid_token', return_value='token-marker'):
+            for body in invalid_responses:
+                get.return_value = self.response(body)
+                with self.subTest(body=body), self.assertRaises(PesapalError):
+                    client.get_transaction_status('tracking-123')
+            malformed = self.response({})
+            malformed.json.side_effect = ValueError('bad json')
+            get.return_value = malformed
+            with self.assertRaisesMessage(PesapalError, 'malformed JSON'):
+                client.get_transaction_status('tracking-123')
+
+    @patch('apps.payments.services.pesapal.requests.get')
+    def test_transaction_status_http_timeout_and_connection_errors(self, get):
+        client = PesapalClient()
+        with patch.object(client, 'get_valid_token', return_value='token-marker'):
+            get.return_value = self.response({'status': '200'}, status=503)
+            with self.assertRaises(PesapalError) as raised:
+                client.get_transaction_status('tracking-123')
+            self.assertNotIn('token-marker', str(raised.exception))
+            for failure in (requests.Timeout('token-marker'), requests.ConnectionError('token-marker')):
+                get.side_effect = failure
+                with self.subTest(error=type(failure).__name__), self.assertRaises(PesapalError) as raised:
+                    client.get_transaction_status('tracking-123')
+                self.assertNotIn('token-marker', str(raised.exception))
+
     @override_settings(PESAPAL_ENVIRONMENT='sandbox')
     @patch('apps.payments.services.pesapal.requests.post')
     def test_submit_order_uses_api_3_payload_and_valid_token(self, post):

@@ -163,3 +163,31 @@ class PesapalClient:
         if not isinstance(redirect_url, str) or not redirect_url.strip():
             raise PesapalError('Pesapal order response did not include a redirect_url.')
         return data
+
+    def get_transaction_status(self, order_tracking_id):
+        """Retrieve a transaction's Pesapal status without deciding its outcome."""
+        if not isinstance(order_tracking_id, str) or not order_tracking_id.strip():
+            raise PesapalError('order_tracking_id must be a non-empty string.')
+
+        token = self.get_valid_token()
+        try:
+            response = requests.get(
+                f'{self.base_url}/api/Transactions/GetTransactionStatus',
+                params={'orderTrackingId': order_tracking_id},
+                headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
+                timeout=self.TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            raise PesapalError('Could not connect to Pesapal during transaction status lookup.') from exc
+
+        data = self._json(response, 'transaction status lookup')
+        returned_tracking_id = data.get('order_tracking_id')
+        if not isinstance(returned_tracking_id, str) or not returned_tracking_id.strip():
+            raise PesapalError('Pesapal status response did not include an order_tracking_id.')
+        if returned_tracking_id != order_tracking_id:
+            raise PesapalError('Pesapal status response returned a different order_tracking_id.')
+
+        status_code = data.get('status_code')
+        if isinstance(status_code, bool) or not isinstance(status_code, int) or status_code not in {0, 1, 2, 3}:
+            raise PesapalError('Pesapal status response included an invalid status_code.')
+        return data
