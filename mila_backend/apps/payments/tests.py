@@ -1,4 +1,5 @@
 from unittest.mock import Mock, patch
+from datetime import datetime, timedelta, timezone
 
 import requests
 from django.core.management import call_command, CommandError
@@ -14,6 +15,128 @@ class PesapalClientTests(SimpleTestCase):
         response.status_code = status
         response.json.return_value = body
         return response
+
+    def order_payload(self):
+        return {
+            'id': 'MILA-ORDER-123', 'currency': 'UGX', 'amount': 25000,
+            'description': 'MILA order payment', 'callback_url': 'https://mila.example/return',
+            'notification_id': 'ipn-123',
+            'billing_address': {'email_address': 'buyer@example.test', 'first_name': 'Test'},
+        }
+
+    @override_settings(PESAPAL_ENVIRONMENT='sandbox')
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_submit_order_uses_api_3_payload_and_valid_token(self, post):
+        client = PesapalClient()
+        with patch.object(client, 'get_valid_token', return_value='token-marker') as get_token:
+            result = {'status': '200', 'error': None, 'order_tracking_id': 'tracking-123', 'redirect_url': 'https://pesapal.example/pay'}
+            post.return_value = self.response(result)
+            self.assertEqual(client.submit_order(self.order_payload()), result)
+        get_token.assert_called_once_with()
+        post.assert_called_once_with(
+            'https://cybqa.pesapal.com/pesapalv3/api/Transactions/SubmitOrderRequest',
+            json=self.order_payload(),
+            headers={'Authorization': 'Bearer token-marker', 'Accept': 'application/json', 'Content-Type': 'application/json'},
+            timeout=(5, 20),
+        )
+
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_submit_order_rejects_invalid_required_fields_without_request(self, post):
+        payload = self.order_payload()
+        invalid_payloads = []
+        for field, value in (
+            ('id', ''), ('id', 'x' * 51), ('currency', ''), ('description', ''),
+            ('description', 'x' * 101), ('callback_url', ''), ('notification_id', ''),
+            ('billing_address', {'first_name': 'No contact'}),
+        ):
+            invalid = payload.copy()
+            invalid[field] = value
+            invalid_payloads.append(invalid)
+        for amount in (0, -1, '10', float('nan'), float('inf'), True):
+            invalid = payload.copy()
+            invalid['amount'] = amount
+            invalid_payloads.append(invalid)
+        invalid_payloads.append(None)
+        client = PesapalClient()
+        with patch.object(client, 'get_valid_token') as get_token:
+            for invalid in invalid_payloads:
+                with self.subTest(payload=invalid), self.assertRaises(PesapalError):
+                    client.submit_order(invalid)
+            get_token.assert_not_called()
+        post.assert_not_called()
+
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_submit_order_rejects_incomplete_or_failed_responses(self, post):
+        client = PesapalClient()
+        for body in (
+            {'status': '200', 'error': None, 'redirect_url': 'https://pesapal.example/pay'},
+            {'status': '200', 'error': None, 'order_tracking_id': 'tracking-123'},
+            {'status': '500', 'error': {'message': 'submission failed'}},
+        ):
+            post.return_value = self.response(body)
+            with patch.object(client, 'get_valid_token', return_value='token-marker'):
+                with self.subTest(body=body), self.assertRaises(PesapalError):
+                    client.submit_order(self.order_payload())
+
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_submit_order_http_and_transport_errors_are_sanitized(self, post):
+        client = PesapalClient()
+        with patch.object(client, 'get_valid_token', return_value='token-marker'):
+            post.return_value = self.response({'status': '500'}, status=500)
+            with self.assertRaises(PesapalError) as raised:
+                client.submit_order(self.order_payload())
+            self.assertNotIn('token-marker', str(raised.exception))
+            for failure in (requests.Timeout('token-marker'), requests.ConnectionError('token-marker')):
+                post.side_effect = failure
+                with self.subTest(error=type(failure).__name__), self.assertRaises(PesapalError) as raised:
+                    client.submit_order(self.order_payload())
+                self.assertNotIn('token-marker', str(raised.exception))
+
+    @override_settings(PESAPAL_CONSUMER_KEY='test-key', PESAPAL_CONSUMER_SECRET='test-secret')
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_get_valid_token_authenticates_and_stores_token(self, post):
+        post.return_value = self.response({'token': 'token-one', 'expiryDate': '2030-01-01T00:10:00Z', 'status': '200', 'error': None})
+        client = PesapalClient()
+        self.assertEqual(client.get_valid_token(), 'token-one')
+        self.assertEqual(client.get_valid_token(), 'token-one')
+        self.assertEqual(client._access_token, 'token-one')
+        self.assertEqual(client._token_expires_at, datetime(2030, 1, 1, 0, 10, tzinfo=timezone.utc))
+        post.assert_called_once()
+
+    @override_settings(PESAPAL_CONSUMER_KEY='test-key', PESAPAL_CONSUMER_SECRET='test-secret')
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_expired_and_near_expiry_tokens_reauthenticate(self, post):
+        post.side_effect = [
+            self.response({'token': 'token-one', 'expiryDate': '2099-01-01T00:00:20Z', 'status': '200', 'error': None}),
+            self.response({'token': 'token-two', 'expiryDate': '2099-01-01T00:10:00Z', 'status': '200', 'error': None}),
+        ]
+        client = PesapalClient()
+        client._access_token = 'expired-token'
+        client._token_expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        self.assertEqual(client.get_valid_token(), 'token-one')
+        client._token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=10)
+        self.assertEqual(client.get_valid_token(), 'token-two')
+        self.assertEqual(post.call_count, 2)
+
+    @override_settings(PESAPAL_CONSUMER_KEY='test-key', PESAPAL_CONSUMER_SECRET='test-secret')
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_failed_reauthentication_raises_pesapal_error(self, post):
+        client = PesapalClient()
+        client._access_token = 'expired-token'
+        client._token_expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        post.side_effect = requests.Timeout('timeout')
+        with self.assertRaises(PesapalError):
+            client.get_valid_token()
+
+    @override_settings(PESAPAL_CONSUMER_KEY='test-key', PESAPAL_CONSUMER_SECRET='test-secret')
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_invalid_expiry_does_not_store_token(self, post):
+        post.return_value = self.response({'token': 'token-one', 'expiryDate': None, 'status': '200', 'error': None})
+        client = PesapalClient()
+        with self.assertRaises(PesapalError):
+            client.authenticate()
+        self.assertIsNone(client._access_token)
+        self.assertIsNone(client._token_expires_at)
 
     @override_settings(PESAPAL_ENVIRONMENT='sandbox', PESAPAL_CONSUMER_KEY='key-secret-marker', PESAPAL_CONSUMER_SECRET='secret-marker')
     @patch('apps.payments.services.pesapal.requests.post')
