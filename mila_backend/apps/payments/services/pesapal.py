@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 import requests
+import simplejson
 from django.conf import settings
 
 
@@ -147,12 +148,15 @@ class PesapalClient:
 
         token = self.get_valid_token()
         try:
+            serialized_payload = simplejson.dumps(payload, use_decimal=True)
             response = requests.post(
                 f'{self.base_url}/api/Transactions/SubmitOrderRequest',
-                json=payload,
+                data=serialized_payload,
                 headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json', 'Content-Type': 'application/json'},
                 timeout=self.TIMEOUT,
             )
+        except (TypeError, ValueError) as exc:
+            raise PesapalError('Order payload could not be serialized as JSON.') from exc
         except requests.RequestException as exc:
             raise PesapalError('Could not connect to Pesapal during order submission.') from exc
         data = self._json(response, 'order submission')

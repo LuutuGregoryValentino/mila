@@ -1,5 +1,7 @@
 from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import json
 
 import requests
 from django.core.management import call_command, CommandError
@@ -108,10 +110,33 @@ class PesapalClientTests(SimpleTestCase):
         get_token.assert_called_once_with()
         post.assert_called_once_with(
             'https://cybqa.pesapal.com/pesapalv3/api/Transactions/SubmitOrderRequest',
-            json=self.order_payload(),
+            data=json.dumps(self.order_payload()),
             headers={'Authorization': 'Bearer token-marker', 'Accept': 'application/json', 'Content-Type': 'application/json'},
             timeout=(5, 20),
         )
+
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_submit_order_serializes_decimal_as_exact_json_number(self, post):
+        client = PesapalClient()
+        payload = self.order_payload()
+        payload['amount'] = Decimal('1234567890.12345678901234567890')
+        post.return_value = self.response({'status': '200', 'error': None, 'order_tracking_id': 'track', 'redirect_url': 'https://pay.test'})
+        with patch.object(client, 'get_valid_token', return_value='token-marker'):
+            client.submit_order(payload)
+        body = post.call_args.kwargs['data']
+        self.assertIn('"amount": 1234567890.12345678901234567890', body)
+        self.assertNotIn('"amount": "1234567890.12345678901234567890"', body)
+        self.assertEqual(json.loads(body, parse_float=Decimal)['amount'], payload['amount'])
+
+    @patch('apps.payments.services.pesapal.requests.post')
+    def test_submit_order_serialization_failure_raises_pesapal_error(self, post):
+        client = PesapalClient()
+        payload = self.order_payload()
+        payload['unsupported'] = object()
+        with patch.object(client, 'get_valid_token', return_value='token-marker'):
+            with self.assertRaisesMessage(PesapalError, 'could not be serialized'):
+                client.submit_order(payload)
+        post.assert_not_called()
 
     @patch('apps.payments.services.pesapal.requests.post')
     def test_submit_order_rejects_invalid_required_fields_without_request(self, post):
