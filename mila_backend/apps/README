@@ -1,0 +1,204 @@
+# MILA Django app and database conventions
+
+This document proposes a uniform way for developers to build and change Django app models in MILA. It is a team standard for future work; it does not mean that every app or convention described here already exists in the codebase. Follow the conventions below for new work, and coordinate any change that affects existing schema or shared conventions through the project pull request workflow.
+
+## 1. Purpose and architecture
+
+MILA's Django backend uses one shared database configured by Django. The current settings select PostgreSQL when `DATABASE_URL` is provided and otherwise use a local SQLite database. Apps contribute their tables to this shared database; an app does not get a separate database just because it has its own directory.
+
+Each Django app owns the business models for its domain. Keep those models in that app's `models.py`. Do not create a central file that collects all business models from every app. App boundaries keep domain code and ownership clear while Django manages the combined schema and migration history.
+
+`mila_backend/apps/` contains domain apps, such as `orders` and `payments`. `mila_backend/config/` contains project-wide Django configuration, including settings and root URL, ASGI, and WSGI configuration. Project configuration belongs in `config/`; domain models belong in their respective app directories.
+
+The current `INSTALLED_APPS` registers `apps.payments.apps.PaymentsConfig` and `apps.orders.apps.OrdersConfig`. The settings file does not currently define `AUTH_USER_MODEL`, so Django's default user model is in effect unless project configuration changes. Check the live settings before adding a user relationship; do not assume that the current configuration will never change.
+
+## 2. Proposed app structure
+
+A typical app may have a structure like this:
+
+```text
+mila_backend/apps/
+├── common/
+│   ├── __init__.py
+│   ├── apps.py
+│   └── models.py       # shared abstract model functionality only
+├── orders/
+│   ├── __init__.py
+│   ├── admin.py
+│   ├── apps.py
+│   ├── migrations/
+│   │   └── __init__.py
+│   ├── models.py       # order-domain business models
+│   ├── serializers.py  # when the app needs them
+│   ├── tests.py
+│   ├── urls.py         # when the app needs them
+│   └── views.py        # when the app needs them
+└── payments/
+    └── ...
+```
+
+This is a guide, not a requirement that every app contain identical files. Add modules such as services, serializers, or views when the app needs them. Keep business models in the owning app's `models.py`; do not move them into `common`.
+
+### Shared abstract model
+
+When repeated timestamp behavior is genuinely useful across apps, the proposed location is `apps/common/models.py`. A minimal abstract base can provide `created_at` and `updated_at`:
+
+```python
+from django.db import models
+
+
+class BaseModel(models.Model):
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+```
+
+An app model can inherit from it when those timestamps fit that model:
+
+```python
+from apps.common.models import BaseModel
+
+
+class ExampleRecord(BaseModel):
+    name = models.CharField(max_length=120)
+```
+
+`abstract = True` tells Django not to create a table for `BaseModel`. Its fields are added to concrete child models' tables. The base is for reusable model behavior only, not a place for business models. Do not add `common` or this base preemptively without checking whether it has been introduced and registered in the project.
+
+## 3. Model conventions
+
+The following naming and schema conventions are mandatory for new models unless an existing schema or a reviewed project decision requires otherwise:
+
+- Use singular `PascalCase` class names, such as `Order` or `PaymentAttempt`.
+- Use `snake_case` field names, such as `created_at` and `customer_reference`.
+- Use `BigAutoField` as the default primary key for new models. The current app configs already set `default_auto_field = 'django.db.models.BigAutoField'`.
+- Use descriptive names that make a field's meaning and units clear. Avoid unclear abbreviations.
+- Give applicable business models `created_at` and `updated_at`, commonly through an approved abstract base or directly on the model. Consider whether a model is immutable, a join table, or has lifecycle semantics that make timestamps inappropriate, and document that choice during review.
+
+Choose field types that match the data: for example, `DateTimeField` for a timestamp, `BooleanField` for a true/false value, `DecimalField` for fixed-precision amounts, and `TextField` for long text. Set `max_length` and decimal precision intentionally. Avoid storing values in a generic text field when a more accurate type exists.
+
+Choose nullability, defaults, and constraints deliberately:
+
+- `null=True` controls whether the database column can store `NULL`; `blank=True` controls form and validation requirements. Use each only when the domain allows it.
+- Prefer a meaningful default only when the value is genuinely known at creation time. Do not use a default to conceal missing required input.
+- Add `unique=True`, `UniqueConstraint`, or other database constraints when the rule must hold for all writes, not just through one API path. Use named constraints where practical.
+- Avoid adding a uniqueness rule or default based on assumption; confirm the business rule first.
+
+For a finite set of status values, use Django `TextChoices` and a `CharField` with an explicit maximum length. Define statuses from an agreed domain lifecycle; do not invent statuses to fill out an example:
+
+```python
+class ExampleStatus(models.TextChoices):
+    PENDING = "pending", "Pending"
+    COMPLETE = "complete", "Complete"
+
+
+status = models.CharField(
+    max_length=20,
+    choices=ExampleStatus.choices,
+    default=ExampleStatus.PENDING,
+)
+```
+
+The status values and default above illustrate syntax only. Choose real values and defaults with the relevant app owner.
+
+### Relationships
+
+Choose the relationship type based on the actual domain rule:
+
+- `ForeignKey` represents many records related to one record.
+- `OneToOneField` represents a one-to-one relationship, often an extension of another record.
+- `ManyToManyField` represents a many-to-many relationship. Use an explicit `through` model when the association has its own data or lifecycle.
+
+Always choose and state an explicit `on_delete` behavior for `ForeignKey` and `OneToOneField`. Use `CASCADE`, `PROTECT`, `RESTRICT`, `SET_NULL`, or another supported behavior only when it matches the agreed lifecycle. `SET_NULL` requires `null=True`. Deletion behavior can affect important data and must not be guessed.
+
+For user relations, reference `settings.AUTH_USER_MODEL` rather than importing or hard-coding a concrete user class:
+
+```python
+from django.conf import settings
+from django.db import models
+
+
+owner = models.ForeignKey(
+    settings.AUTH_USER_MODEL,
+    on_delete=models.PROTECT,
+    related_name="example_records",
+)
+```
+
+This is syntax guidance, not a proposal that an `owner` field belongs on any particular model. Confirm the relationship and deletion behavior before adding it.
+
+For a relation to a model in another app, use a string reference where appropriate, such as `"orders.Order"` (app label, then model class name). This avoids import-order problems and keeps the target clear. Confirm the target app label and model name from its `AppConfig` and model code before using it.
+
+## 4. Cross-app relationships and ownership
+
+Each developer owns the models in their assigned app. A developer must not independently modify another app's models or migrations. If a feature needs a relationship across apps, the developers responsible for both apps must agree on its meaning, cardinality, field name, reverse name, and deletion behavior before implementation.
+
+Django relationships can be declared with string model references. For example, an app can refer to `"payments.Payment"` if that model and app label actually exist. Do not add speculative references to apps or models that have not been implemented or agreed upon.
+
+Django records migration dependencies so that a migration creating a foreign key runs after the migration that creates the referenced table. A generated migration typically includes a dependency on the referenced app's migration. Developers must review that dependency and coordinate changes across apps. Cross-app or circular dependencies may require sequencing schema changes into more than one migration; resolve that with the affected app owners rather than editing migration order by guesswork.
+
+When a model refers to the configured user model, use `settings.AUTH_USER_MODEL` in model declarations. Migrations also need to remain compatible with the configured user model; inspect generated migrations and Django's swappable user dependency rather than hand-writing an assumed dependency.
+
+## 5. Migration workflow
+
+Model declarations describe the current intended schema. Migration files are Django's versioned record of schema changes. Run commands from `mila_backend/` (or use the equivalent path to `manage.py` from elsewhere).
+
+Generate migrations for the app you own after changing its models:
+
+```bash
+python manage.py makemigrations <app_name>
+```
+
+This compares model state with existing migrations and creates migration file(s) for that app. Review the generated operations and dependencies; generation is not a substitute for reviewing the schema change.
+
+Apply outstanding migrations to the configured database:
+
+```bash
+python manage.py migrate
+```
+
+Inspect which migrations exist and which have been applied:
+
+```bash
+python manage.py showmigrations
+```
+
+Developers must:
+
+1. Generate migrations for their own apps and test them locally against the supported development database configuration.
+2. Commit model changes and their migration files together.
+3. Never delete or rewrite migrations that have already been shared and merged. Correct an applied/shared schema through a new migration.
+4. Coordinate cross-app migration dependencies with the affected app owners.
+5. Before integration, test the complete migration history against a fresh database, in addition to testing the change against an existing development database where relevant.
+
+Do not create migrations for another app unless its owner explicitly authorizes the work. Resolve migration conflicts by coordinating a new migration; do not silently alter shared history.
+
+## 6. Development and collaboration rules
+
+- Model ownership belongs to the developer assigned to the app. Common naming and schema conventions apply to everyone.
+- Cross-app model changes and relationships require coordination with the affected app owners.
+- Database changes must go through the existing GitHub pull-request workflow. Include the model changes, migration files, and a clear explanation of the schema impact in the review.
+- Model changes and migrations must be reviewed before merging, including their constraints, deletion behavior, and migration dependencies.
+- Developers must not silently change shared database conventions. Propose and agree on a convention change through the team review process before applying it.
+- Preserve the current project architecture. This document does not require reorganizing existing apps or adding files that an app does not need.
+
+## 7. Instructions for AI coding agents
+
+AI agents working on MILA apps must follow these instructions:
+
+1. Read this document before modifying models or migrations.
+2. Inspect existing models, app configuration, migration files, and project settings before proposing or making a database change.
+3. Follow the established conventions and distinguish current repository facts from proposed or context-dependent guidance in this document.
+4. Keep business models inside their owning apps. Use `apps/common/models.py` only for agreed, genuinely shared abstract model functionality.
+5. Do not invent cross-app models, fields, relationships, statuses, or business rules. Ask for clarification when a required model or relationship has not been defined.
+6. Never modify another app's models or migrations without explicit authorization from the user and coordination with that app's owner.
+7. Generate migrations only for the app being implemented, unless explicitly instructed otherwise. Review migration operations and dependencies before finishing.
+8. Do not delete or rewrite migrations that have already been shared and merged.
+9. Avoid unrelated architectural changes, package additions, and app reorganizations.
+10. When the task is documentation-only, do not generate models or migrations or alter application code.
+
+## Current repository observations
+
+At the time this document was written, `orders` and `payments` are registered in `INSTALLED_APPS`; both app configs set `BigAutoField`. `payments/models.py` is an empty Django model stub, `orders` has no `models.py`, and both apps' migration directories contain only `__init__.py`. No custom `AUTH_USER_MODEL` or global `DEFAULT_AUTO_FIELD` is defined in `config/settings.py`. These observations describe the inspected repository state, not a promise that it will remain unchanged.
